@@ -1,0 +1,140 @@
+service: api-usuarios-reto-serv
+
+provider:
+  name: aws
+  runtime: nodejs16.x
+  region: us-east-1
+  profile: reto-aws
+  stage: dev
+  environment:
+    TABLE_NAME: usuarios-table-serv
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action: 
+            - dynamodb:PutItem
+            - dynamodb:GetItem
+            - dynamodb:UpdateItem
+            - dynamodb:DeleteItem
+            - dynamodb:Scan
+          Resource: 
+            Fn::GetAtt: [ UsuariosTable, Arn ]
+        - Effect: Allow
+          Action: [ "sqs:SendMessage" ]
+          Resource:
+            Fn::GetAtt: [ UserCreationQueue, Arn ]
+        - Effect: Allow
+          Action: [ "sns:Publish" ]
+          Resource:
+            Ref: UserNotificationTopic
+
+functions:
+  getUsers:
+    handler: src/getuser.handler
+    events:
+      - httpApi:
+          path: /usuarios
+          method: get
+
+  createUserServ:
+    handler: src/postuser.handler
+    environment:
+      SQS_URL:
+        Ref: UserCreationQueue
+    events:
+      - httpApi:
+          path: /usuarios
+          method: post
+
+  updateUserServ:
+    runtime: java17
+    handler: com.reto.PutHandler::handleRequest
+    package:
+      artifact: java/usuarios-api.jar
+    memorySize: 512
+    timeout: 15
+    events:
+      - httpApi:
+          path: /usuarios/{id}
+          method: put
+
+  deleteUserServ:
+    runtime: java17
+    handler: com.reto.DeleteHandler::handleRequest
+    package:
+      artifact: java/usuarios-api.jar
+    memorySize: 512
+    timeout: 15
+    events:
+      - httpApi:
+          path: /usuarios/{id}
+          method: delete
+
+  enviarCorreosServ:
+    handler: src/notifier.handler
+    environment:
+      SNS_TOPIC_ARN:
+        Ref: UserNotificationTopic
+    events:
+      - sqs:
+          arn:
+            Fn::GetAtt: [ UserCreationQueue, Arn ]
+          batchSize: 1
+
+resources:
+  Resources:
+    UsuariosTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: usuarios-table-serv
+        AttributeDefinitions:
+          - AttributeName: id
+            AttributeType: S
+        KeySchema:
+          - AttributeName: id
+            KeyType: HASH
+        BillingMode: PAY_PER_REQUEST
+
+    UserCreationQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: user-creation-queue-serv
+
+    UserQueuePolicy:
+      Type: AWS::SQS::QueuePolicy
+      Properties:
+        Queues:
+          - Ref: UserCreationQueue
+        PolicyDocument:
+          Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Principal: 
+                Service: "lambda.amazonaws.com"
+              Action: "sqs:SendMessage"
+              Resource: 
+                Fn::GetAtt: [ UserCreationQueue, Arn ]
+              Condition:
+                ArnEquals:
+                  "aws:SourceArn": 
+                    Fn::Sub: "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:api-usuarios-reto-serv-dev-createUserServ"
+
+    UserNotificationTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: user-notifications-topic-serv
+
+    UserEmailSubscription:
+      Type: AWS::SNS::Subscription
+      Properties:
+        TopicArn:
+          Ref: UserNotificationTopic
+        Protocol: email
+        Endpoint: "jerson.garcia@pragma.com.co"
+
+  Outputs:
+    ApiEndpoint:
+      Description: "URL base para probar en Postman"
+      Value:
+        Fn::Sub: "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
